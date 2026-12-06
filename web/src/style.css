@@ -1,0 +1,78 @@
+@import "tailwindcss";
+
+@theme {
+  --font-serif: "Literata", "Iowan Old Style", Palatino, "Palatino Linotype", serif;
+  --font-sans: "Source Sans 3", "Segoe UI", sans-serif;
+  --color-paper: #f4f0e6;
+  --color-ink: #1c1915;
+  --color-moss: #1f4d3a;
+  --color-moss-dark: #16382b;
+  --color-line: #e3dac8;
+  --color-muted: #6d665c;
+  --color-surface: #fbf9f4;
+  --color-card: #f7f4ec;
+  --color-on-moss: #f4f0e6;
+  --color-danger: #7f1d1d;
+  --color-warn: #92400e;
+  --color-warn-strong: #451a03;
+}
+
+/*
+  Unlayered on purpose: Tailwind emits the light tokens on :root inside
+  @layer theme, and unlayered rules win that cascade. on-moss stays the
+  light cream in both themes so button labels do not flip with the page.
+  moss-dark is the hover color; in the dark theme it is brighter than moss.
+  Paper and ink here match the flash-prevention style in index.html.
+*/
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-paper: #161410;
+  --color-ink: #f3efe6;
+  --color-moss: #2f6d52;
+  --color-moss-dark: #3d8664;
+  --color-line: #3a342c;
+  --color-muted: #b1a89c;
+  --color-surface: #241f1b;
+  --color-card: #1e1b17;
+  --color-danger: #f0b4aa;
+  --color-warn: #e6b56a;
+  --color-warn-strong: #f3d19a;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --color-paper: #161410;
+    --color-ink: #f3efe6;
+    --color-moss: #2f6d52;
+    --color-moss-dark: #3d8664;
+    --color-line: #3a342c;
+    --color-muted: #b1a89c;
+    --color-surface: #241f1b;
+    --color-card: #1e1b17;
+    --color-danger: #f0b4aa;
+    --color-warn: #e6b56a;
+    --color-warn-strong: #f3d19a;
+  }
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+html[data-theme="light"] .icon-when-dark,
+html[data-theme="dark"] .icon-when-light {
+  display: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) .icon-when-light {
+    display: none;
+  }
+}
+
+@media (prefers-color-scheme: light) {
+  html:not([data-theme="dark"]) .icon-when-dark {
+    display: none;
+  }
+}

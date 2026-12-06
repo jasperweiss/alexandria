@@ -13,6 +13,10 @@ ci = "github"
 installers = []
 # Target platforms to build apps for (Rust target-triple syntax)
 targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu"]
+# Install Node before cargo build so the UI is embedded. `dist generate`
+# copies ci/setup-node.yml into the build job. The step is also in release.yml
+# until that regenerate lands.
+github-build-setup = "ci/setup-node.yml"
 
 # aws-lc-sys (via TLS stack) needs NASM for x86_64 Windows assembly.
 [dist.dependencies.chocolatey]

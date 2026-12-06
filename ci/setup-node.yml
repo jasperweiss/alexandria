@@ -1,0 +1,4 @@
+# Spliced into the dist build job by `dist generate` (github-build-setup).
+- name: Install Node for the embedded UI
+  shell: bash
+  run: bash ci/setup-node.sh

@@ -13,6 +13,7 @@ use alexandria::{
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use std::io::{self, IsTerminal, Write};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -119,6 +120,18 @@ enum Command {
         /// Directory where the container archive (.tar) is downloaded before extraction (nested torrent layouts).
         #[arg(long, value_name = "DIR")]
         archive_dir: Option<PathBuf>,
+    },
+    /// Serve a local web UI for search and browser downloads
+    Serve {
+        #[arg(short, long, default_value = "alexandria.db")]
+        db: PathBuf,
+        /// Address to listen on. Defaults to localhost on 8473.
+        /// 8080 is left free because llama.cpp's web UI uses that port.
+        #[arg(long, default_value = "127.0.0.1:8473")]
+        bind: SocketAddr,
+        /// Open the UI in a browser.
+        #[arg(long, default_value_t = false)]
+        open: bool,
     },
 }
 
@@ -384,6 +397,13 @@ fn main() -> anyhow::Result<()> {
             };
             verify_download_against_record_md5(&paths, Some(res.record_id.as_str()))?;
             println!("Download complete");
+        }
+        Command::Serve { db, bind, open } => {
+            let rt = tokio::runtime::Runtime::new()?;
+            rt.block_on(alexandria::serve::run(db, bind, open))?;
+            // librqbit can leave a blocking task parked on the network.
+            // Dropping the runtime would wait for that forever.
+            rt.shutdown_timeout(Duration::from_secs(1));
         }
     }
     Ok(())

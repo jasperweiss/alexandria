@@ -3,9 +3,12 @@ pub mod download;
 pub mod elastic;
 pub mod io_util;
 pub mod isbn;
+mod mem_storage;
 pub mod oclc;
 pub mod search;
+pub mod serve;
 pub mod torrents;
+mod web_download;
 
 pub use db::{
     any_records_exist, init_schema, normalize_record_id, open_db, DbError, FastIngestPragmas,

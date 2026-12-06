@@ -12,7 +12,7 @@ use rusqlite::Connection;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, IsTerminal, Read};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -70,17 +70,121 @@ pub fn format_byte_size_iec(n: u64) -> String {
     format!("{:.2} TiB", x / (KIB * KIB * KIB * KIB))
 }
 
+const RESOLVE_ANY_SQL: &str = r#"
+    SELECT rf.torrent_display_name, rf.path_in_torrent, rf.magnet_link, rf.btih, r.extension
+    FROM record_files rf
+    JOIN records r ON r.id = rf.record_id
+    WHERE rf.record_id = ?1
+    ORDER BY (rf.magnet_link IS NOT NULL) DESC, rf.torrent_display_name
+"#;
+
+const RESOLVE_DIRECT_SQL: &str = r#"
+    SELECT rf.torrent_display_name, rf.path_in_torrent, rf.magnet_link, rf.btih, r.extension
+    FROM record_files rf
+    JOIN records r ON r.id = rf.record_id
+    JOIN torrents t ON t.display_name = rf.torrent_display_name
+    WHERE rf.record_id = ?1
+      AND COALESCE(t.num_files, 0) > 1
+      AND t.display_name NOT LIKE 'annas_archive_data|_|_aacid|_|_%' ESCAPE '|'
+    ORDER BY (rf.magnet_link IS NOT NULL) DESC, rf.torrent_display_name
+"#;
+
 /// Pick the first record_files row with a magnet link.
 pub fn resolve_download(conn: &Connection, record_id: &str) -> anyhow::Result<Option<ResolvedDownload>> {
+    first_resolved(conn, RESOLVE_ANY_SQL, record_id)
+}
+
+const RESOLVE_BULK_SQL: &str = r#"
+    SELECT rf.torrent_display_name, rf.path_in_torrent, rf.magnet_link, rf.btih, r.extension
+    FROM record_files rf
+    JOIN records r ON r.id = rf.record_id
+    JOIN torrents t ON t.display_name = rf.torrent_display_name
+    WHERE rf.record_id = ?1
+      AND COALESCE(t.num_files, 0) > 1
+      AND t.display_name LIKE 'annas_archive_data|_|_aacid|_|_%' ESCAPE '|'
+    ORDER BY (rf.magnet_link IS NOT NULL) DESC, rf.torrent_display_name
+"#;
+
+/// Pick a file that lives directly in a multi-file torrent.
+///
+/// Single-file torrents in this catalog are archive packs. Anna's Archive
+/// `aacid` file torrents use 64 or 256 MiB pieces; those are listed by
+/// [`list_bulk_downloads`].
+pub fn resolve_direct_download(
+    conn: &Connection,
+    record_id: &str,
+) -> anyhow::Result<Option<ResolvedDownload>> {
+    Ok(list_resolved(conn, RESOLVE_DIRECT_SQL, record_id)?.into_iter().next())
+}
+
+/// Every compact web file for this record, best candidate first.
+pub fn list_direct_downloads(
+    conn: &Connection,
+    record_id: &str,
+) -> anyhow::Result<Vec<ResolvedDownload>> {
+    list_resolved(conn, RESOLVE_DIRECT_SQL, record_id)
+}
+
+/// Files that live in an Anna's Archive bulk torrent.
+///
+/// Fetching one downloads its covering piece. The web UI warns about that
+/// and still uses these when no compact file exists.
+pub fn list_bulk_downloads(
+    conn: &Connection,
+    record_id: &str,
+) -> anyhow::Result<Vec<ResolvedDownload>> {
+    list_resolved(conn, RESOLVE_BULK_SQL, record_id)
+}
+
+/// Bytes of whole pieces that cover `[file_offset, file_offset + file_len)`.
+///
+/// The last piece of a torrent may be short; this uses the default piece
+/// length, which can only overestimate that one piece.
+pub fn piece_span_bytes(piece_length: u64, file_offset: u64, file_len: u64) -> Option<u64> {
+    if piece_length == 0 || file_len == 0 {
+        return None;
+    }
+    let start_piece = file_offset / piece_length;
+    let end_piece = (file_offset + file_len - 1) / piece_length;
+    Some((end_piece - start_piece + 1).saturating_mul(piece_length))
+}
+
+/// True when fetching the covering pieces does not pull a pack of other books.
+///
+/// Allows up to 16 MiB of piece padding, or up to twice the book, whichever
+/// is larger. A 454 KiB file in a 4 MiB piece passes. The same file in a
+/// 256 MiB piece does not.
+pub fn piece_span_is_compact(file_len: u64, span: u64) -> bool {
+    if file_len == 0 || span == 0 {
+        return false;
+    }
+    let slack = 16 * 1024 * 1024;
+    let allowance = file_len.saturating_mul(2).max(file_len.saturating_add(slack));
+    span <= allowance
+}
+
+/// A compact span, or any covering span that still fits in the in-memory cap.
+pub fn covering_span_fits(file_len: u64, span: u64, cap: u64) -> bool {
+    span > 0 && (piece_span_is_compact(file_len, span) || span <= cap)
+}
+
+fn first_resolved(
+    conn: &Connection,
+    sql: &str,
+    record_id: &str,
+) -> anyhow::Result<Option<ResolvedDownload>> {
+    Ok(list_resolved(conn, sql, record_id)?.into_iter().next())
+}
+
+fn list_resolved(
+    conn: &Connection,
+    sql: &str,
+    record_id: &str,
+) -> anyhow::Result<Vec<ResolvedDownload>> {
     let record_id = normalize_record_id(record_id);
-    let mut stmt = conn.prepare(
-        r#"SELECT rf.torrent_display_name, rf.path_in_torrent, rf.magnet_link, rf.btih, r.extension
-           FROM record_files rf
-           JOIN records r ON r.id = rf.record_id
-           WHERE rf.record_id = ?1
-           ORDER BY (rf.magnet_link IS NOT NULL) DESC, rf.torrent_display_name"#,
-    )?;
+    let mut stmt = conn.prepare(sql)?;
     let mut rows = stmt.query([&record_id])?;
+    let mut out = Vec::new();
     while let Some(row) = rows.next()? {
         let torrent_display_name: String = row.get(0)?;
         let path_in_torrent: String = row.get(1)?;
@@ -95,15 +199,15 @@ pub fn resolve_download(conn: &Connection, record_id: &str) -> anyhow::Result<Op
             .filter(|s| !s.is_empty());
         let Some(magnet) = magnet_link else { continue };
 
-        return Ok(Some(ResolvedDownload {
+        out.push(ResolvedDownload {
             record_id: record_id.clone(),
             magnet,
             torrent_display_name,
             path_in_torrent,
             extension,
-        }));
+        });
     }
-    Ok(None)
+    Ok(out)
 }
 
 /// Lowercase hex MD5 (32 chars) when `id` is an Anna's Archive–style md5 record id.
@@ -717,6 +821,41 @@ pub fn extract_matching_tar_member(
     })
 }
 
+/// Copy the first tar member matching `inner_path` into `out`.
+///
+/// Stops after that member so the caller can drop the rest of a large archive.
+/// `gzip` wraps `reader` in a gzip decoder (`.tar.gz` / `.tgz`).
+pub fn copy_matching_tar_member(
+    reader: impl Read,
+    gzip: bool,
+    inner_path: &str,
+    preferred_extension: Option<&str>,
+    mut out: impl Write,
+) -> anyhow::Result<u64> {
+    let tar_reader: Box<dyn Read> = if gzip {
+        Box::new(GzDecoder::new(reader))
+    } else {
+        Box::new(reader)
+    };
+    let mut archive = Archive::new(tar_reader);
+    for entry in archive.entries().context("read tar entries")? {
+        let mut entry = entry.context("tar entry")?;
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let path = entry.path().context("tar entry path")?;
+        if !tar_entry_path_safe(&path) {
+            continue;
+        }
+        if !tar_path_matches_inner(&path, inner_path, preferred_extension) {
+            continue;
+        }
+        let n = std::io::copy(&mut entry, &mut out).context("copy tar member")?;
+        return Ok(n);
+    }
+    anyhow::bail!("no tar member matched inner path {inner_path:?}")
+}
+
 fn torrent_download_progress_bar() -> ProgressBar {
     let pb = if io::stderr().is_terminal() {
         ProgressBar::new_spinner()
@@ -1086,6 +1225,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_small_book_in_a_256_mib_piece_is_not_compact() {
+        let piece = 256 * 1024 * 1024;
+        let file_len = 465353;
+        let offset = 1_180_822_476;
+        let span = piece_span_bytes(piece, offset, file_len).unwrap();
+        assert_eq!(span, piece);
+        assert!(!piece_span_is_compact(file_len, span));
+    }
+
+    #[test]
+    fn a_small_book_in_a_4_mib_piece_is_compact() {
+        let piece = 4 * 1024 * 1024;
+        let file_len = 465353;
+        let span = piece_span_bytes(piece, 100, file_len).unwrap();
+        assert_eq!(span, piece);
+        assert!(piece_span_is_compact(file_len, span));
+        let across = piece_span_bytes(piece, piece - 10, file_len).unwrap();
+        assert_eq!(across, piece * 2);
+        assert!(piece_span_is_compact(file_len, across));
+    }
+
+    #[test]
+    fn a_256_mib_piece_fits_in_the_memory_cap() {
+        let piece = 256 * 1024 * 1024;
+        let file_len = 465353u64;
+        let span = piece_span_bytes(piece, 0, file_len).unwrap();
+        let cap = 512 * 1024 * 1024;
+        assert!(!piece_span_is_compact(file_len, span));
+        assert!(covering_span_fits(file_len, span, cap));
+        assert!(!covering_span_fits(file_len, piece * 3, cap));
+        assert!(!covering_span_fits(file_len, 0, cap));
+    }
+
+    #[test]
     fn tar_member_match_and_traversal() {
         let tmp = tempfile::tempdir().unwrap();
         let tar_path = tmp.path().join("test.tar");
@@ -1114,6 +1287,68 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&got).unwrap(), "hello");
 
         assert!(extract_matching_tar_member(&tar_path, "nope", None, &out_dir).is_err());
+    }
+
+    #[test]
+    fn copy_matching_tar_member_stops_before_later_bytes() {
+        use std::io::Cursor;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::Arc;
+
+        struct Track<R> {
+            inner: R,
+            max: Arc<AtomicU64>,
+            pos: u64,
+        }
+        impl<R: Read> Read for Track<R> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let n = self.inner.read(buf)?;
+                self.pos += n as u64;
+                self.max.fetch_max(self.pos, Ordering::Relaxed);
+                Ok(n)
+            }
+        }
+
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_path("wanted.txt").unwrap();
+        header.set_size(5);
+        header.set_cksum();
+        builder.append(&header, &b"hello"[..]).unwrap();
+        let later = vec![b'x'; 64 * 1024];
+        let mut header = tar::Header::new_gnu();
+        header.set_path("later.bin").unwrap();
+        header.set_size(later.len() as u64);
+        header.set_cksum();
+        builder.append(&header, later.as_slice()).unwrap();
+        builder.finish().unwrap();
+        let bytes = builder.into_inner().unwrap();
+        let total = bytes.len() as u64;
+
+        let max = Arc::new(AtomicU64::new(0));
+        let reader = Track {
+            inner: Cursor::new(bytes.clone()),
+            max: Arc::clone(&max),
+            pos: 0,
+        };
+        let mut out = Vec::new();
+        let n = copy_matching_tar_member(reader, false, "wanted.txt", None, &mut out).unwrap();
+        assert_eq!(n, 5);
+        assert_eq!(out, b"hello");
+        let read = max.load(Ordering::Relaxed);
+        assert!(
+            read + 4096 < total,
+            "streamed tar read {read} of {total}; expected to stop after the match"
+        );
+
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&bytes).unwrap();
+        let gz = gz.finish().unwrap();
+        let mut out = Vec::new();
+        let n = copy_matching_tar_member(Cursor::new(gz), true, "wanted.txt", None, &mut out)
+            .unwrap();
+        assert_eq!(n, 5);
+        assert_eq!(out, b"hello");
     }
 
     #[test]

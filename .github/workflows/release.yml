@@ -143,6 +143,9 @@ jobs:
       - name: Install dependencies
         run: |
           ${{ matrix.packages_install }}
+      - name: Install Node for the embedded UI
+        shell: bash
+        run: bash ci/setup-node.sh
       - name: Build artifacts
         run: |
           # Actually do builds and make zips and whatnot

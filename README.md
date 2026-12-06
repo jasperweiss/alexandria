@@ -70,7 +70,7 @@ Full-text search (FTS5) over **title** and **author**:
 alexandria search --db alexandria.db --limit 20 your words
 ```
 
-Plain output is TSV-like lines: `id`, size, extension, author, title. **`--json`** prints structured hits.
+Plain output is TSV-like lines: `id`, size, extension, author, title. **`--json`** prints structured hits, including any stored ISBN-13s.
 
 If the query is a **single ISBN-10 or ISBN-13** (hyphens optional), search resolves via stored ISBNs. If it is a **numeric OCLC** control number, search resolves via stored OCLC ids.
 
@@ -81,6 +81,21 @@ alexandria show --db alexandria.db <id>
 ```
 
 Use the record id from search (with or without an `md5:` prefix). JSON includes metadata, ISBN-13s, OCLC numbers, and `record_files` rows (torrent display name, path inside the torrent, magnet when joined).
+
+## Web UI
+
+`serve` embeds a small search page in the binary and listens on `127.0.0.1:8473`:
+
+```bash
+alexandria serve --db alexandria.db
+alexandria serve --bind 127.0.0.1:8473 --open
+```
+
+Search matches the `search` command (title and author words, one ISBN, or one OCLC number). It lists books that can be fetched as their own file, books that live in an Anna's Archive bulk torrent, and books that only exist inside a single-file archive pack. A warning on an archive pack says how much of that pack has to be downloaded. A bulk torrent has a quieter info mark instead, and it says that a 64 or 256 MiB piece has to be downloaded. The exact piece length is not stored with the book, and those torrents use one of those two sizes. Downloading a bulk file fetches that piece. An archive pack is not fetched, because it is larger than the in-memory cap. File type and language narrow the same search. A language matches when that code is one of the record's stored codes, so English also keeps a record tagged `en,nl`. Each result shows its stored ISBN-13s on the last line when the record has any.
+
+**Download** adds the book to the queue beside the results and leaves it there while you search again. The queue shows peers, speed, and bytes received out of the file size. A book that sits in a 64 or 256 MiB piece shows that piece instead, and stays at zero until the piece has arrived. When the file is complete the page copies it into the browser and the server drops it. **Save** on that queue item opens the browser’s save dialog from the copy. **×** removes the item: a download still running is cancelled, and a finished copy is discarded. Closing the tab does that for every item. If the tab closes before a copy finishes, the server drops that book after five minutes. Several books can download at once. Alexandria does not write a finished copy to disk first.
+
+Building the UI needs [fnm](https://github.com/Schniz/fnm) and pnpm. `cargo build` runs that step and embeds `web/dist`.
 
 ## Downloading
 

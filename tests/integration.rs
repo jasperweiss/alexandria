@@ -48,6 +48,7 @@ fn ingest_sample_joins_torrent_metadata() {
 
     let hits = search_records(&conn, "QuokkaFixture", 5).expect("search");
     assert!(!hits.is_empty(), "expected search hit for fixture title token");
+    assert_eq!(hits[0].isbns, vec!["9781234567897".to_string()]);
 
     let isbn_hits = search_records(&conn, "123456789X", 5).expect("isbn search");
     assert!(

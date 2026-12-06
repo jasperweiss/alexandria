@@ -1,7 +1,11 @@
 /target
 *.json
 !tests/fixtures/*.json
+!web/package.json
+!web/tsconfig.json
 *.json.gz
 *.db
 *.db-shm
 *.db-wal
+web/node_modules
+web/dist
